@@ -103,6 +103,11 @@ UI = {
         "language": "Language", "dashboard": "Dashboard", "medicines": "Medicines", "history": "Check-in History",
         "notifications": "Notifications", "chat": "Parent Chat", "profile": "Parent Profile", "demo": "Demo Tools",
         "switch_role": "Return to start", "logout": "Sign out",
+        "tab_plogin": "Log in", "tab_pfirst": "First time (code)",
+        "phone": "Your phone number", "pin": "PIN (4–6 digits)", "pin2": "Type the PIN again", "login_btn": "Log in",
+        "pin_hint": "Already connected once? Log in with your phone number and PIN. No code needed.",
+        "set_pin_title": "Choose your login", "save_continue": "Save & continue",
+        "set_pin_sub": "Choose a PIN. Next time you only need your phone number and this PIN, not a new code.",
     },
     "اردو": {
         "choose_language": "اپنی زبان منتخب کریں", "language_hint": "آپ بعد میں بھی زبان تبدیل کر سکتے ہیں۔",
@@ -118,6 +123,11 @@ UI = {
         "language": "زبان", "dashboard": "ڈیش بورڈ", "medicines": "ادویات", "history": "چیک اِن کی ہسٹری",
         "notifications": "اطلاعات", "chat": "والدین سے گفتگو", "profile": "والدین کی پروفائل", "demo": "ڈیمو ٹولز",
         "switch_role": "ابتدائی صفحے پر واپس جائیں", "logout": "سائن آؤٹ",
+        "tab_plogin": "لاگ اِن", "tab_pfirst": "پہلی بار (کوڈ)",
+        "phone": "آپ کا فون نمبر", "pin": "پن (4 سے 6 ہندسے)", "pin2": "پن دوبارہ لکھیں", "login_btn": "لاگ اِن کریں",
+        "pin_hint": "پہلے ایک بار منسلک ہو چکے ہیں؟ اپنے فون نمبر اور پن سے لاگ اِن کریں۔ کوڈ کی ضرورت نہیں۔",
+        "set_pin_title": "اپنا لاگ اِن منتخب کریں", "save_continue": "محفوظ کریں اور آگے بڑھیں",
+        "set_pin_sub": "ایک پن منتخب کریں۔ اگلی بار صرف فون نمبر اور یہی پن چاہیے ہوگا، نیا کوڈ نہیں۔",
     },
 }
 
@@ -274,11 +284,7 @@ NOTE_TITLES = {
 
 
 def live_signature(pid):
-    return (
-        len(db.get_chat(pid, 300)), db.get_unread_count(pid),
-        tuple((m["id"], m["status"]) for m in db.get_medicines(pid)),
-        tuple((c["id"], c["status"], c["needs_followup"]) for c in db.get_checkins(pid, 20)),
-    )
+    return db.get_live_fingerprint(pid)
 
 
 @st.fragment(run_every=5)
@@ -350,6 +356,13 @@ def talk_to_companion(pid, text, audio_reply=False):
     if audio_reply and out.get("reply"):
         st.session_state["last_reply_audio"] = voice.speak(out["reply"])
     return out
+
+
+def send_voice_message(pid):
+    """Runs as a button callback, i.e. BEFORE the text box is drawn again, so it may clear the box safely."""
+    talk_to_companion(pid, st.session_state.get("voice_edit", ""), audio_reply=st.session_state.get("voice_replies", False))
+    st.session_state.voice_hash = None
+    st.session_state.voice_edit = ""
 
 
 def confirm_medicine(pid, med, parent_name):
@@ -502,27 +515,42 @@ if st.session_state.role == "child_code":
             st.session_state.role = "child"; st.rerun()
     st.stop()
 
-# ---------------------------------------------------------------- parent: enter the code --------
+# ---------------------------------------------------------------- parent: log in / enter the code ----
 if st.session_state.role == "parent_link":
     md(narrow_css(720))
     if urdu_mode:
         md(urdu_flow_css())
     REASONS = {"wrong_code": "This code is not correct. Please check the 6 digits.",
-               "used": "This code has already been used. Ask your child to generate a new one.",
+               "used": "This code has already been used. If you connected before, use the Log in tab (phone + PIN).",
                "expired": "This code has expired. Ask your child to generate a new one.",
                "too_many_attempts": "Too many wrong tries. Please wait 10 minutes and try again."}
     with st.container(key="card_parent_link"):
         md(f"""<div class="role-img sm">{ico("link", 96)}</div><div class="page-title" style="text-align:center">{tr('parent_connect')}</div>
-          <div class="sub-title" style="text-align:center">{tr('parent_desc')}</div>""")
+          <div class="sub-title" style="text-align:center">{tr('pin_hint')}</div>""")
         st.write("")
-        with st.form("parent_code_form"):
-            auth_code = st.text_input(tr("enter_code"), max_chars=6, placeholder="123456")
-            if st.form_submit_button(tr("connect"), type="primary", use_container_width=True):
-                result, reason = db.link_parent(auth_code, client_id=st.session_state.client_id, return_reason=True)
-                if result:
-                    login_as(result["parent_id"], "parent"); st.rerun()
-                else:
-                    st.error(REASONS.get(reason, "This code is invalid."))
+        tab_plogin, tab_pfirst = st.tabs([tr("tab_plogin"), tr("tab_pfirst")])
+        with tab_plogin:
+            with st.form("parent_login_form"):
+                pl_phone = st.text_input(tr("phone"), placeholder="03007654321")
+                pl_pin = st.text_input(tr("pin"), type="password", max_chars=db.PIN_MAX_LEN)
+                if st.form_submit_button(tr("login_btn"), type="primary", use_container_width=True):
+                    found, why = db.parent_login(pl_phone, pl_pin, client_id=st.session_state.client_id)
+                    if found is not None:
+                        login_as(found, "parent"); st.rerun()
+                    elif why == "too_many_attempts":
+                        st.error(REASONS["too_many_attempts"])
+                    else:
+                        st.error("Phone number or PIN is not correct. If this is your first time, use the “First time (code)” tab.")
+        with tab_pfirst:
+            md(f'<div class="sub-title" style="text-align:center">{tr("parent_desc")}</div>')
+            with st.form("parent_code_form"):
+                auth_code = st.text_input(tr("enter_code"), max_chars=6, placeholder="123456")
+                if st.form_submit_button(tr("connect"), type="primary", use_container_width=True):
+                    result, reason = db.link_parent(auth_code, client_id=st.session_state.client_id, return_reason=True)
+                    if result:
+                        login_as(result["parent_id"], "parent"); st.rerun()
+                    else:
+                        st.error(REASONS.get(reason, "This code is invalid."))
     if st.button(tr("switch_role")):
         st.session_state.role = None; st.rerun()
     st.stop()
@@ -534,9 +562,40 @@ if st.session_state.role == "parent_link":
 pid = st.session_state.pid
 if db.get_session(st.session_state.token) is None:  # session was deleted / parent record is gone
     logout()
-parent = db.get_parent(pid)
-family = db.get_family(pid)
+parent, family = db.get_parent_and_family(pid)
 PNAME = parent["name"] or "Ammi"
+
+if st.session_state.role == "parent" and not db.parent_has_pin(pid):
+    st.session_state.role = "parent_setpin"
+
+if st.session_state.role == "parent_setpin":
+    md(narrow_css(720))
+    if urdu_mode:
+        md(urdu_flow_css())
+    PIN_ERRORS = {"bad_phone": "Please enter a phone number with at least 10 digits.",
+                  "bad_pin": f"The PIN must be {db.PIN_MIN_LEN}–{db.PIN_MAX_LEN} digits (numbers only).",
+                  "same_as_family": "This must be YOUR phone number, not your child's.",
+                  "phone_taken": "Another parent already uses this phone number."}
+    with st.container(key="card_parent_setpin"):
+        md(f"""<div class="role-img sm">{ico("lock", 96)}</div><div class="page-title" style="text-align:center">{tr('set_pin_title')}</div>
+          <div class="sub-title" style="text-align:center">{tr('set_pin_sub')}</div>""")
+        st.write("")
+        with st.form("parent_setpin_form"):
+            sp_phone = st.text_input(tr("phone"), value=parent["phone"] or "", placeholder="03007654321")
+            sp_pin = st.text_input(tr("pin"), type="password", max_chars=db.PIN_MAX_LEN)
+            sp_pin2 = st.text_input(tr("pin2"), type="password", max_chars=db.PIN_MAX_LEN)
+            if st.form_submit_button(tr("save_continue"), type="primary", use_container_width=True):
+                if sp_pin != sp_pin2:
+                    st.error("The two PINs are not the same.")
+                else:
+                    try:
+                        db.set_parent_login(pid, sp_phone, sp_pin)
+                        st.session_state.role = "parent"; st.rerun()
+                    except ValueError as e:
+                        st.error(PIN_ERRORS.get(str(e), "Could not save. Please try again."))
+    if st.button(tr("logout"), key="setpin_logout"):
+        logout()
+    st.stop()
 
 if st.session_state.role == "parent":
     md(narrow_css(880))
@@ -607,11 +666,8 @@ if st.session_state.role == "parent":
                 st.info("Awaaz saaf samajh nahi aayi (or no GROQ_API_KEY). Please type your message below instead.")
             else:
                 st.text_area("What I heard (you can correct it before sending)", key="voice_edit", height=80)
-                if st.button("Send voice message", key="send_voice", type="primary", use_container_width=True):
-                    talk_to_companion(pid, st.session_state.voice_edit, audio_reply=st.session_state.get("voice_replies", False))
-                    st.session_state.voice_hash = None
-                    st.session_state.voice_edit = ""
-                    st.rerun()
+                st.button("Send voice message", key="send_voice", type="primary", use_container_width=True,
+                          on_click=send_voice_message, args=(pid,))
 
         md("<div style='font-weight:700;font-size:15px;margin:14px 0 6px'>" + ico("chat", 26, True) + pu("text") + "</div>")
         with st.form("parent_chat_form", clear_on_submit=True):
@@ -727,7 +783,7 @@ if page == "Dashboard":
     with c3:
         with st.container(key="card_chart_week"):
             md('<div class="card-title">This week’s medicine routine</div><div class="chart-caption fix">Share of doses confirmed each day, from the real history.</div>')
-            week_chart(db.get_weekly_adherence(pid))
+            week_chart(db.get_weekly_adherence(pid, meds=meds))
             legend([("All done", "", EMERALD), ("Mostly", "", AMBER), ("Needs care", "", CORAL)])
     st.write("")
 
@@ -793,13 +849,21 @@ elif page == "Medicines":
             with st.form("add_medicine", clear_on_submit=True):
                 name = st.text_input("Medicine name", placeholder="e.g. Metformin 500 mg")
                 med_time = st.selectbox("Reminder time", time_options(), index=time_options().index("9:00 AM"))
+                manual_time = st.text_input("Or type the exact time yourself (optional)", placeholder="e.g. 7:45 AM or 21:15",
+                                            help="If you type a time here, it is used instead of the list above.")
                 freq_kind = st.selectbox("How often", ["Daily", "Weekdays (Mon–Fri)", "Weekends (Sat, Sun)", "Selected days"])
                 days = st.multiselect("Days (only for 'Selected days')", ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"])
                 instruction = st.text_input("Instructions from the doctor (optional)", placeholder="After breakfast")
                 st.caption("For twice-a-day medicines add two entries (e.g. 8:00 AM and 8:00 PM).")
                 if st.form_submit_button("Add medicine", type="primary", use_container_width=True):
                     freq = {"Daily": "Daily", "Weekdays (Mon–Fri)": "Mon, Tue, Wed, Thu, Fri", "Weekends (Sat, Sun)": "Sat, Sun"}.get(freq_kind, ", ".join(days))
-                    if not name.strip():
+                    typed = manual_time.strip()
+                    parsed = m4state.parse_clock(typed) if typed else None
+                    if parsed:  # a typed time wins over the list; store it in the same style as the list ("7:45 AM")
+                        med_time = datetime.combine(date.today(), parsed).strftime("%I:%M %p").lstrip("0")
+                    if typed and not parsed:
+                        st.error("I could not read that time. Please type it like 7:45 AM or 21:15.")
+                    elif not name.strip():
                         st.error("Please enter a medicine name.")
                     elif not freq:
                         st.error("Please choose at least one day.")
@@ -878,27 +942,16 @@ elif page == "Notifications":
         if not n["read"] and st.button("Mark as read", key=f"read_{n['id']}"):
             db.mark_notification_read(n["id"], pid); st.rerun()
 
-# ------------------------------------------------------------------ PARENT CHAT (test as parent)
+# ------------------------------------------------------------------ PARENT CHAT (read-only) -
 elif page == "Parent Chat":
-    header("PARENT COMPANION", "Parent chat", f"The real conversation between {parent_label} and the companion. You can also try it yourself, as if you were {parent_label}.")
-    left, right = st.columns([1.4, 1], gap="large")
-    with left:
-        with st.container(key="card_chat"):
-            md('<div style="display:flex;align-items:center;gap:12px;border-bottom:1px dashed rgba(16,185,129,.3);padding-bottom:14px">'
-               '<div class="row-ico g" style="padding:6px">' + ico("logo", 32) + '</div><div><div class="row-title">Companion</div>'
-               f'<div class="row-sub">Online · {esc(ai_mode())}</div></div></div>')
-            md(f'<div style="padding:12px 0;min-height:260px">{bubbles_html(pid, PNAME, limit=40) or "<div class=row-sub>No messages yet.</div>"}</div>')
-            with st.form("chat_form", clear_on_submit=True):
-                msg = st.text_input("Message", placeholder="Type as the parent, in Urdu or Roman Urdu…")
-                if st.form_submit_button("Send as parent", type="primary") and msg.strip():
-                    talk_to_companion(pid, msg.strip()); st.rerun()
-    with right:
-        with st.container(key="card_quick_reply"):
-            md('<div class="card-title">Quick replies</div><div class="small-muted" style="margin-bottom:8px">Each one goes through the real AI and database:</div>')
-            for sample in ["Haan, dawa le li.", "Abhi nahi li.", "Khane ke baad lungi.", "Meri tabiyat theek nahi.", "Mujhe madad chahiye.", "ہاں بیٹا، دوا لے لی"]:
-                if st.button(sample, use_container_width=True, key="sample_" + sample):
-                    talk_to_companion(pid, sample); st.rerun()
-        st.info("Safety rules: the companion never diagnoses, never suggests doses, and never marks a medicine as taken unless the parent clearly says so.")
+    header("PARENT COMPANION", "Parent chat", f"The conversation between {parent_label} and the companion. You can read it here, but only {parent_label} can talk to the companion.")
+    with st.container(key="card_chat"):
+        md('<div style="display:flex;align-items:center;gap:12px;border-bottom:1px dashed rgba(16,185,129,.3);padding-bottom:14px">'
+           '<div class="row-ico g" style="padding:6px">' + ico("logo", 32) + '</div><div><div class="row-title">Companion</div>'
+           f'<div class="row-sub">Online · {esc(ai_mode())} · view only</div></div></div>')
+        md(f'<div style="padding:12px 0;min-height:260px">{bubbles_html(pid, PNAME, limit=40) or "<div class=row-sub>No messages yet.</div>"}</div>')
+        st.caption(f"View only. The companion talks only with {PNAME}. If you want to say something, call or message them directly.")
+    st.info("Safety rules: the companion never diagnoses, never suggests doses, and never marks a medicine as taken unless the parent clearly says so.")
 
 # ------------------------------------------------------------------ PARENT PROFILE ------------
 elif page == "Parent Profile":
@@ -945,12 +998,6 @@ elif page == "Parent Profile":
                 db.unlink_parent(pid)
                 st.session_state.flash = ("warning", "The parent's phone was disconnected. A fresh code was generated.")
                 st.rerun()
-        st.write("")
-        with st.expander("Connect Telegram or WhatsApp (optional)"):
-            st.markdown(
-                "**Telegram (recommended, free):** put `TELEGRAM_BOT_TOKEN` in `.env`, run `python -m member4.telegram_run`, "
-                "open the bot, press Start and send the 6-digit code. The family can send `/family <phone> <password>` to the same bot.\n\n"
-                "**WhatsApp Cloud API:** see `docs/SETUP.md`. The in-app chat always works without any of these.")
 
 # ------------------------------------------------------------------ DEMO TOOLS ----------------
 elif page == "Demo Tools":
@@ -1005,17 +1052,8 @@ elif page == "Demo Tools":
                 st.session_state.flash = ("success", "Automation did: " + (" · ".join(acts) if acts else "nothing was due"))
                 st.rerun()
     with right:
-        with st.container(key="card_demo_c"):
-            md('<div class="card-title">3 · Safety demo</div>')
-            st.caption("These go through the real AI path (with the safety layer):")
-            for label, text in [("Parent: “my chest hurts”", "Mere seene mein dard ho raha hai"),
-                                ("Parent: “maybe I took it”", "Dawa shayad le li thi"),
-                                ("Parent: “I took it” (Urdu script)", "ہاں بیٹا، دوا لے لی")]:
-                if st.button(label, use_container_width=True, key="safe_" + text):
-                    talk_to_companion(pid, text); st.rerun()
-        st.write("")
         with st.container(key="card_demo_d"):
-            md('<div class="card-title">4 · Reset</div>')
+            md('<div class="card-title">3 · Reset</div>')
             if os.getenv("ALLOW_DEMO_RESET", "").lower() in ("1", "true", "yes"):
                 ok = st.checkbox("I understand this erases ALL families' data and loads the demo family")
                 if st.button("Reload demo data", use_container_width=True, disabled=not ok):
